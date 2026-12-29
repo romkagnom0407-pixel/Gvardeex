@@ -1,0 +1,25 @@
+name: RomanGuard
+main: ru.roman.guard.GuardPlugin
+version: 1.0.0
+author: 228Chlik
+commands:
+  guard:
+    description: Управление гвардией и справка
+    usage: /guard
+  unguard:
+    description: Снять игрока с должности гвардейца
+    usage: /unguard <ник>
+    permission: guard.admin
+  end:
+    description: Выдать игроку доступ в Энд
+    usage: /end <ник>
+  dend:
+    description: Забрать у игрока доступ в Энд
+    usage: /dend <ник>
+  gp:
+    description: Выдать игроку префикс
+    usage: /gp <ник> <префикс>
+permissions:
+  guard.admin:
+    description: Управление составом гвардии
+    default: op
