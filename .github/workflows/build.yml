@@ -1,0 +1,29 @@
+name: Build RomanGuard
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачать исходники
+        uses: actions/checkout@v4
+
+      - name: Установить Java 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+
+      - name: Собрать плагин
+        run: mvn -B package
+
+      - name: Сохранить jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: RomanGuard
+          path: target/RomanGuard-1.0.0.jar
