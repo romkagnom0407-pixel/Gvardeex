@@ -1,0 +1,26 @@
+# Эти команды выполняются от имени консоли при выдаче гвардейца.
+# Проверь, что на сервере есть LuckPerms и нужные плагины.
+grant-commands:
+  - "lp user {player} permission set essentials.mute true"
+  - "lp user {player} permission set coreprotect.inspect true"
+
+# Команды для снятия перечисленных выше прав.
+revoke-commands:
+  - "lp user {player} permission set essentials.mute false"
+  - "lp user {player} permission set coreprotect.inspect false"
+
+# Шаблон выдачи префикса.
+# /gp Nick &c[Гвардия]
+prefix-command: "lp user {player} meta setprefix 100 {prefix}"
+
+# Команды WorldGuard для доступа в Энд.
+end-add-command: "rg addmember -w world_the_end global -n {player}"
+end-remove-command: "rg removemember -w world_the_end global -n {player}"
+
+# Команда бана и постоянный текст причины.
+# Если на сервере другая команда бана, измени строку ниже.
+ban-command: "ban {player} {reason}"
+ban-reason: "Вас забанил гвардеец. Если хотите обжаловать бан, напишите в общий чат."
+
+# Имя автора в игровом удостоверении.
+card-author: "228Chlik"
