@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 
 public class GuardPlugin extends JavaPlugin implements Listener {
 
-    private static final Pattern VALID_NAME =
+    private static final Pattern NAME_PATTERN =
             Pattern.compile("[A-Za-z0-9_]{1,16}");
 
     private static final String CARD_MARKER = "RG_CARD_OWNER:";
@@ -38,10 +38,10 @@ public class GuardPlugin extends JavaPlugin implements Listener {
         saveDefaultConfig();
         getServer().getPluginManager().registerEvents(this, this);
 
-        // Проверяет выброшенные удостоверения каждые 20 секунд.
+        // Возвращает выброшенное удостоверение через 20 секунд.
         Bukkit.getScheduler().runTaskTimer(
                 this,
-                this::recallDroppedCards,
+                this::recallCards,
                 400L,
                 400L
         );
@@ -56,13 +56,13 @@ public class GuardPlugin extends JavaPlugin implements Listener {
             String label,
             String[] args
     ) {
-        String cmd = command.getName().toLowerCase();
+        String name = command.getName().toLowerCase();
 
-        if (cmd.equals("guard")) {
-            return handleGuard(sender, args);
+        if (name.equals("guard")) {
+            return guardCommand(sender, args);
         }
 
-        if (cmd.equals("unguard")) {
+        if (name.equals("unguard")) {
             if (!sender.hasPermission("guard.admin")) {
                 sender.sendMessage(color("&cНет прав."));
                 return true;
@@ -73,165 +73,113 @@ public class GuardPlugin extends JavaPlugin implements Listener {
                 return true;
             }
 
-            OfflinePlayer target = findKnownPlayer(args[0]);
-
+            OfflinePlayer target = findPlayer(args[0]);
             if (target == null) {
-                sender.sendMessage(color(
-                        "&cИгрок не найден. Пусть он хотя бы раз зайдёт на сервер."
-                ));
+                sender.sendMessage(color("&cИгрок не найден."));
                 return true;
             }
 
-            removeGuard(target.getUniqueId(), args[0]);
+            List<String> guards = getConfig().getStringList("guards");
+            guards.remove(target.getUniqueId().toString());
+            getConfig().set("guards", guards);
+            saveConfig();
+
+            runCommands("revoke-commands", args[0]);
             sender.sendMessage(color("&aИгрок снят с должности гвардейца."));
             return true;
         }
 
-        if (cmd.equals("end") || cmd.equals("dend")) {
+        if (name.equals("end") || name.equals("dend")) {
             if (!isGuard(sender)) {
-                sender.sendMessage(color(
-                        "&cЭта команда доступна только гвардии."
-                ));
+                sender.sendMessage(color("&cКоманда доступна только гвардии."));
                 return true;
             }
 
             if (args.length != 1 || !validName(args[0])) {
-                sender.sendMessage(color("&cИспользование: /" + cmd + " <ник>"));
+                sender.sendMessage(color("&cИспользование: /" + name + " <ник>"));
                 return true;
             }
 
-            String path = cmd.equals("end")
+            String path = name.equals("end")
                     ? "end-add-command"
                     : "end-remove-command";
 
-            runConsoleTemplate(path, args[0], "");
-            sender.sendMessage(color(
-                    "&aКоманда доступа в Энд выполнена для &f"
-                            + args[0] + "&a."
-            ));
+            runTemplate(path, args[0], "");
+            sender.sendMessage(color("&aКоманда выполнена для &f" + args[0]));
             return true;
         }
 
-        if (cmd.equals("gp")) {
+        if (name.equals("gp")) {
             if (!isGuard(sender)) {
-                sender.sendMessage(color(
-                        "&cЭта команда доступна только гвардии."
-                ));
+                sender.sendMessage(color("&cКоманда доступна только гвардии."));
                 return true;
             }
 
             if (args.length < 2 || !validName(args[0])) {
-                sender.sendMessage(color(
-                        "&cИспользование: /gp <ник> <префикс>"
-                ));
-                sender.sendMessage(color(
-                        "&7Пример: /gp Steve &c[Гвардия]"
-                ));
+                sender.sendMessage(color("&cИспользование: /gp <ник> <префикс>"));
                 return true;
             }
 
             String prefix = join(args, 1);
-            boolean validPrefix = prefix.length() <= 32;
-
-            for (char character : prefix.toCharArray()) {
-                boolean allowed =
-                        Character.isLetterOrDigit(character)
-                                || character == '_'
-                                || character == '['
-                                || character == ']'
-                                || character == '&'
-                                || character == '§'
-                                || character == '#'
-                                || character == '-';
-
-                if (!allowed) {
-                    validPrefix = false;
-                    break;
-                }
-            }
-
-            if (!validPrefix) {
+            if (!validPrefix(prefix)) {
                 sender.sendMessage(color(
                         "&cПрефикс: до 32 символов, без пробелов и команд."
                 ));
                 return true;
             }
 
-            runConsoleTemplate("prefix-command", args[0], prefix);
-            sender.sendMessage(color(
-                    "&aПрефикс установлен игроку &f" + args[0] + "&a."
-            ));
+            runTemplate("prefix-command", args[0], prefix);
+            sender.sendMessage(color("&aПрефикс установлен игроку &f" + args[0]));
             return true;
         }
 
         return false;
     }
 
-    private boolean handleGuard(CommandSender sender, String[] args) {
+    private boolean guardCommand(CommandSender sender, String[] args) {
         if (args.length == 0) {
             sender.sendMessage(color("&6&lНациональная гвардия"));
             sender.sendMessage(color("&e/guard rules &7— правила"));
-            sender.sendMessage(color("&e/guard info &7— информация о службе"));
+            sender.sendMessage(color("&e/guard info &7— информация"));
             sender.sendMessage(color("&e/guard cmds &7— список команд"));
-            sender.sendMessage(color(
-                    "&e/guard <ник> &7— назначить гвардейца (админ)"
-            ));
+            sender.sendMessage(color("&e/guard <ник> &7— назначить гвардейца"));
             return true;
         }
 
         String sub = args[0].toLowerCase();
 
         if (sub.equals("rules")) {
-            sendRules(sender);
+            sender.sendMessage(color("&6&lПравила гвардии"));
+            sender.sendMessage(color("&7Гвардия служит и подчиняется Риму."));
+            sender.sendMessage(color("&eМут: национальная рознь, оскорбление родителей, спам."));
+            sender.sendMessage(color("&eБан: читы, багоюз, убийства игроков."));
+            sender.sendMessage(color("&7Исключение по убийствам: Тор и Бутчер."));
             return true;
         }
 
         if (sub.equals("info")) {
-            sender.sendMessage(color("&6&lИнформация для гвардейца"));
-            sender.sendMessage(color(
-                    "&fТы гвардеец. Ты поклялся в верности Риму и серверу."
-            ));
-            sender.sendMessage(color(
-                    "&fТебе доверены игровые полномочия, перечисленные в правилах."
-            ));
-            sender.sendMessage(color(
-                    "&fСлужи серверу достойно и соблюдай правила."
-            ));
-            sender.sendMessage(color(
-                    "&7Статус гвардейца сам по себе не делает тебя администратором."
-            ));
+            sender.sendMessage(color("&6&lИнформация"));
+            sender.sendMessage(color("&fТы гвардеец и поклялся в верности Риму и серверу."));
+            sender.sendMessage(color("&fСлужи серверу и не злоупотребляй полномочиями."));
+            sender.sendMessage(color("&7Гвардеец не становится администратором автоматически."));
             return true;
         }
 
         if (sub.equals("cmds") || sub.equals("commands")) {
             sender.sendMessage(color("&6&lКоманды гвардии"));
-            sender.sendMessage(color(
-                    "&e/mute <ник> ... &7— команда плагина мута"
-            ));
-            sender.sendMessage(color(
-                    "&e/ban <ник> &7— бан с постоянной причиной"
-            ));
-            sender.sendMessage(color(
-                    "&e/end <ник> &7— выдать доступ в Энд"
-            ));
-            sender.sendMessage(color(
-                    "&e/dend <ник> &7— забрать доступ в Энд"
-            ));
-            sender.sendMessage(color(
-                    "&e/gp <ник> <префикс> &7— выдать префикс"
-            ));
-            sender.sendMessage(color(
-                    "&e/co i &7— осмотр действий, если установлен CoreProtect"
-            ));
+            sender.sendMessage(color("&e/mute <ник> ... &7— если установлен плагин мута"));
+            sender.sendMessage(color("&e/ban <ник> &7— бан с постоянной причиной"));
+            sender.sendMessage(color("&e/end <ник> &7— выдать доступ в Энд"));
+            sender.sendMessage(color("&e/dend <ник> &7— забрать доступ в Энд"));
+            sender.sendMessage(color("&e/gp <ник> <префикс> &7— установить префикс"));
+            sender.sendMessage(color("&e/co i &7— осмотр CoreProtect, если он установлен"));
             sender.sendMessage(color("&e/guard rules &7— правила"));
-            sender.sendMessage(color("&e/guard info &7— информация о службе"));
+            sender.sendMessage(color("&e/guard info &7— информация"));
             return true;
         }
 
         if (!sender.hasPermission("guard.admin")) {
-            sender.sendMessage(color(
-                    "&cНет прав назначать гвардейцев."
-            ));
+            sender.sendMessage(color("&cНет прав назначать гвардейцев."));
             return true;
         }
 
@@ -241,51 +189,13 @@ public class GuardPlugin extends JavaPlugin implements Listener {
         }
 
         Player target = Bukkit.getPlayerExact(args[0]);
-
         if (target == null) {
-            sender.sendMessage(color(
-                    "&cДля назначения игрок должен быть онлайн."
-            ));
+            sender.sendMessage(color("&cИгрок должен быть онлайн."));
             return true;
         }
 
-        addGuard(target);
-
-        sender.sendMessage(color(
-                "&a" + target.getName() + " назначен гвардейцем."
-        ));
-        target.sendMessage(color("&6&lТы назначен гвардейцем Рима."));
-        target.sendMessage(color(
-                "&eУдостоверение выдано. Справка: &f/guard cmds"
-        ));
-
-        return true;
-    }
-
-    private void sendRules(CommandSender sender) {
-        sender.sendMessage(color("&6&lПравила Национальной гвардии"));
-        sender.sendMessage(color("&7Гвардия служит и подчиняется Риму."));
-
-        sender.sendMessage(color("&eМут можно выдать, если игрок:"));
-        sender.sendMessage(color("&f• разжигает национальную рознь;"));
-        sender.sendMessage(color("&f• оскорбляет родителей;"));
-        sender.sendMessage(color("&f• спамит."));
-
-        sender.sendMessage(color("&eБан можно выдать, если игрок:"));
-        sender.sendMessage(color("&f• использует читы;"));
-        sender.sendMessage(color(
-                "&f• убивает других игроков, кроме Тора или Бутчера;"
-        ));
-        sender.sendMessage(color("&f• багоюзит."));
-
-        sender.sendMessage(color(
-                "&7Применяй наказания только по правилам сервера."
-        ));
-    }
-
-    private void addGuard(Player player) {
         List<String> guards = getConfig().getStringList("guards");
-        String uuid = player.getUniqueId().toString();
+        String uuid = target.getUniqueId().toString();
 
         if (!guards.contains(uuid)) {
             guards.add(uuid);
@@ -293,18 +203,13 @@ public class GuardPlugin extends JavaPlugin implements Listener {
             saveConfig();
         }
 
-        runConfiguredCommands("grant-commands", player.getName());
-        giveCard(player);
-    }
+        runCommands("grant-commands", target.getName());
+        giveCard(target);
 
-    private void removeGuard(UUID uuid, String name) {
-        List<String> guards = getConfig().getStringList("guards");
-        guards.remove(uuid.toString());
-
-        getConfig().set("guards", guards);
-        saveConfig();
-
-        runConfiguredCommands("revoke-commands", name);
+        sender.sendMessage(color("&a" + target.getName() + " назначен гвардейцем."));
+        target.sendMessage(color("&6&lТы назначен гвардейцем Рима."));
+        target.sendMessage(color("&eКоманды: &f/guard cmds"));
+        return true;
     }
 
     private boolean isGuard(CommandSender sender) {
@@ -313,34 +218,25 @@ public class GuardPlugin extends JavaPlugin implements Listener {
         }
 
         Player player = (Player) sender;
-
         return getConfig().getStringList("guards")
                 .contains(player.getUniqueId().toString());
     }
 
-    private void runConfiguredCommands(String path, String playerName) {
-        for (String line : getConfig().getStringList(path)) {
-            String command = line.replace("{player}", playerName);
-            dispatch(command);
+    private void runCommands(String path, String playerName) {
+        for (String command : getConfig().getStringList(path)) {
+            dispatch(command.replace("{player}", playerName));
         }
     }
 
-    private void runConsoleTemplate(
-            String path,
-            String playerName,
-            String prefix
-    ) {
-        String template = getConfig().getString(path, "");
-
-        String result = template
-                .replace("{player}", playerName)
-                .replace("{prefix}", prefix)
-                .replace(
-                        "{reason}",
-                        getConfig().getString("ban-reason", "Бан гвардии")
-                );
-
-        dispatch(result);
+    private void runTemplate(String path, String playerName, String prefix) {
+        String command = getConfig().getString(path, "");
+        command = command.replace("{player}", playerName);
+        command = command.replace("{prefix}", prefix);
+        command = command.replace(
+                "{reason}",
+                getConfig().getString("ban-reason", "Бан гвардии")
+        );
+        dispatch(command);
     }
 
     private void dispatch(String command) {
@@ -348,92 +244,68 @@ public class GuardPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        String cleanCommand = command.trim();
-
-        if (cleanCommand.startsWith("/")) {
-            cleanCommand = cleanCommand.substring(1);
+        String clean = command.trim();
+        if (clean.startsWith("/")) {
+            clean = clean.substring(1);
         }
 
-        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cleanCommand);
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), clean);
     }
 
     private void giveCard(Player player) {
-        if (hasCard(
-                player.getInventory(),
-                player.getUniqueId().toString()
-        )) {
+        if (hasCard(player.getInventory(), player.getUniqueId().toString())) {
             return;
         }
 
         ItemStack book = new ItemStack(Material.WRITTEN_BOOK);
         BookMeta meta = (BookMeta) book.getItemMeta();
 
-        meta.setTitle("Удостоверение Национальной гвардии");
+        meta.setTitle("Удостоверение гвардейца");
         meta.setAuthor(getConfig().getString("card-author", "228Chlik"));
 
         List<String> pages = new ArrayList<String>();
-
         pages.add(color(
-                "&6&lУДОСТОВЕРЕНИЕ ГВАРДЕЙЦА\n\n"
+                "&6&lУДОСТОВЕРЕНИЕ\n\n"
                         + "&0Я, 228Chlik, подтверждаю:\n"
                         + "игрок " + player.getName()
                         + " официально состоит в Национальной гвардии.\n\n"
-                        + "Ему доверены игровые полномочия гвардейца."
+                        + "Ему доверены полномочия гвардейца."
         ));
-
         pages.add(color(
                 "&6&lПОЛНОМОЧИЯ\n\n"
-                        + "&0• мутить и банить по правилам;\n"
-                        + "• выдавать и отзывать доступ в Энд;\n"
-                        + "• проверять дома игроков;\n"
-                        + "• создавать города и регионы;\n"
-                        + "• выдавать префиксы;\n"
-                        + "• использовать /co i при наличии CoreProtect.\n\n"
-                        + "&cГвардия служит и подчиняется Риму."
-        ));
-
-        pages.add(color(
-                "&6&lСЛУЖБА\n\n"
-                        + "&0Гвардеец обязан соблюдать правила сервера "
-                        + "и не злоупотреблять полномочиями.\n\n"
-                        + "Это игровое удостоверение сервера."
+                        + "&0Мутить и банить по правилам;\n"
+                        + "выдавать доступ в Энд;\n"
+                        + "проверять дома;\n"
+                        + "создавать города и регионы;\n"
+                        + "выдавать префиксы;\n"
+                        + "использовать /co i при наличии CoreProtect.\n\n"
+                        + "&cГвардия служит Риму."
         ));
 
         meta.setPages(pages);
 
         List<String> lore = new ArrayList<String>();
-        lore.add(ChatColor.DARK_GRAY
-                + CARD_MARKER
-                + player.getUniqueId().toString());
-
+        lore.add(ChatColor.DARK_GRAY + CARD_MARKER + player.getUniqueId());
         meta.setLore(lore);
+
         book.setItemMeta(meta);
 
-        giveOrDrop(player, book);
-    }
-
-    private void giveOrDrop(Player player, ItemStack item) {
-        PlayerInventory inventory = player.getInventory();
-
-        if (inventory.firstEmpty() >= 0) {
-            inventory.addItem(item);
+        if (player.getInventory().firstEmpty() >= 0) {
+            player.getInventory().addItem(book);
         } else {
-            player.getWorld().dropItemNaturally(
-                    player.getLocation(),
-                    item
-            );
+            player.getWorld().dropItemNaturally(player.getLocation(), book);
         }
     }
 
-    private void recallDroppedCards() {
+    private void recallCards() {
         for (World world : Bukkit.getWorlds()) {
             for (Entity entity : world.getEntities()) {
                 if (!(entity instanceof Item)) {
                     continue;
                 }
 
-                Item droppedItem = (Item) entity;
-                String ownerId = getCardOwner(droppedItem.getItemStack());
+                Item item = (Item) entity;
+                String ownerId = getCardOwner(item.getItemStack());
 
                 if (ownerId == null) {
                     continue;
@@ -441,12 +313,11 @@ public class GuardPlugin extends JavaPlugin implements Listener {
 
                 try {
                     Player owner = Bukkit.getPlayer(UUID.fromString(ownerId));
-
                     if (owner != null && owner.isOnline()) {
-                        returnCard(owner, droppedItem);
+                        returnCard(owner, item);
                     }
                 } catch (IllegalArgumentException ignored) {
-                    // У предмета некорректный идентификатор владельца.
+                    // Некорректный идентификатор владельца.
                 }
             }
         }
@@ -458,8 +329,8 @@ public class GuardPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        Item droppedItem = (Item) event.getEntity();
-        String ownerId = getCardOwner(droppedItem.getItemStack());
+        Item item = (Item) event.getEntity();
+        String ownerId = getCardOwner(item.getItemStack());
 
         if (ownerId == null) {
             return;
@@ -467,13 +338,12 @@ public class GuardPlugin extends JavaPlugin implements Listener {
 
         try {
             Player owner = Bukkit.getPlayer(UUID.fromString(ownerId));
-
             if (owner != null && owner.isOnline()) {
                 event.setCancelled(true);
-                returnCard(owner, droppedItem);
+                returnCard(owner, item);
             }
         } catch (IllegalArgumentException ignored) {
-            // У предмета некорректный идентификатор владельца.
+            // Некорректный идентификатор владельца.
         }
     }
 
@@ -481,224 +351,15 @@ public class GuardPlugin extends JavaPlugin implements Listener {
         ItemStack card = droppedItem.getItemStack().clone();
         droppedItem.remove();
 
-        if (hasCard(
-                owner.getInventory(),
-                owner.getUniqueId().toString()
-        )) {
-            return;
-        }
-
-        giveOrDrop(owner, card);
-    }
-
-    private boolean hasCard(PlayerInventory inventory, String ownerId) {
-        for (ItemStack item : inventory.getContents()) {
-            if (item != null && ownerId.equals(getCardOwner(item))) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private String getCardOwner(ItemStack item) {
-        if (item == null || !item.hasItemMeta()) {
-            return null;
-        }
-
-        ItemMeta meta = item.getItemMeta();
-
-        if (meta == null || !meta.hasLore()) {
-            return null;
-        }
-
-        for (String line : meta.getLore()) {
-            String plainLine = ChatColor.stripColor(line);
-
-            if (plainLine != null && plainLine.startsWith(CARD_MARKER)) {
-                return plainLine.substring(CARD_MARKER.length());
-            }
-        }
-
-        return null;
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onGuardBan(PlayerCommandPreprocessEvent event) {
-        Player player = event.getPlayer();
-
-        if (!isGuard(player)) {
-            return;
-        }
-
-        String message = event.getMessage().trim();
-        String[] parts = message.split("\\s+");
-
-        if (parts.length == 0 || !parts[0].equalsIgnoreCase("/ban")) {
-            return;
-        }
-
-        event.setCancelled(true);
-
-        if (parts.length < 2 || !validName(parts[1])) {
-            player.sendMessage(color("&cИспользование: /ban <ник>"));
-            return;
-        }
-
-        runConsoleTemplate("ban-command", parts[1], "");
-
-        player.sendMessage(color(
-                "&aИгрок &f" + parts[1]
-                        + "&a забанен с установленной причиной."
-        ));
-    }
-
-    private OfflinePlayer findKnownPlayer(String name) {
-        Player onlinePlayer = Bukkit.getPlayerExact(name);
-
-        if (onlinePlayer != null) {
-            return onlinePlayer;
-        }
-
-        for (OfflinePlayer offlinePlayer : Bukkit.getOfflinePlayers()) {
-            String offlineName = offlinePlayer.getName();
-
-            if (offlineName != null
-                    && offlineName.equalsIgnoreCase(name)) {
-                return offlinePlayer;
-            }
-        }
-
-        return null;
-    }
-
-    private boolean validName(String name) {
-        return name != null && VALID_NAME.matcher(name).matches();
-    }
-
-    private String join(String[] parts, int start) {
-        StringBuilder result = new StringBuilder();
-
-        for (int i = start; i < parts.length; i++) {
-            if (i > start) {
-                result.append(' ');
-            }
-
-            result.append(parts[i]);
-        }
-
-        return result.toString();
-    }
-
-    private String color(String text) {
-        return ChatColor.translateAlternateColorCodes('&', text);
-    }
-}ring())) {
-            return;
-        }
-
-        ItemStack book = new ItemStack(Material.WRITTEN_BOOK);
-        BookMeta meta = (BookMeta) book.getItemMeta();
-
-        meta.setTitle("Удостоверение Национальной гвардии");
-        meta.setAuthor(getConfig().getString("card-author", "228Chlik"));
-
-        List<String> pages = new ArrayList<>();
-        pages.add(color(
-                "&6&lУДОСТОВЕРЕНИЕ ГВАРДЕЙЦА\n\n" +
-                "&0Я, 228Chlik, подтверждаю:\n" +
-                "игрок " + player.getName() + " официально состоит в Национальной гвардии.\n\n" +
-                "Ему доверены игровые полномочия гвардейца."
-        ));
-        pages.add(color(
-                "&6&lПОЛНОМОЧИЯ\n\n" +
-                "&0• мутить и банить по правилам;\n" +
-                "• выдавать и отзывать доступ в Энд;\n" +
-                "• проверять дома игроков;\n" +
-                "• создавать города и регионы;\n" +
-                "• выдавать префиксы;\n" +
-                "• использовать /co i при наличии CoreProtect.\n\n" +
-                "&cГвардия служит и подчиняется Риму."
-        ));
-        pages.add(color(
-                "&6&lСЛУЖБА\n\n" +
-                "&0Гвардеец обязан соблюдать правила сервера и не злоупотреблять полномочиями.\n\n" +
-                "Удостоверение является игровым предметом сервера."
-        ));
-
-        meta.setPages(pages);
-        List<String> lore = new ArrayList<>();
-        lore.add(ChatColor.DARK_GRAY + CARD_MARKER + player.getUniqueId().toString());
-        meta.setLore(lore);
-
-        book.setItemMeta(meta);
-        giveOrDrop(player, book);
-    }
-
-    private void giveOrDrop(Player player, ItemStack item) {
-        PlayerInventory inventory = player.getInventory();
-        if (inventory.firstEmpty() >= 0) {
-            inventory.addItem(item);
-        } else {
-            player.getWorld().dropItemNaturally(player.getLocation(), item);
-        }
-    }
-
-    private void recallDroppedCards() {
-        for (World world : Bukkit.getWorlds()) {
-            for (Entity entity : world.getEntities()) {
-                if (!(entity instanceof Item)) {
-                    continue;
-                }
-
-                Item dropped = (Item) entity;
-                String ownerId = getCardOwner(dropped.getItemStack());
-                if (ownerId == null) {
-                    continue;
-                }
-
-                Player owner = Bukkit.getPlayer(UUID.fromString(ownerId));
-                if (owner != null && owner.isOnline()) {
-                    returnCard(owner, dropped);
-                }
-            }
-        }
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onCardDamage(EntityDamageEvent event) {
-        if (!(event.getEntity() instanceof Item)) {
-            return;
-        }
-
-        Item dropped = (Item) event.getEntity();
-        String ownerId = getCardOwner(dropped.getItemStack());
-        if (ownerId == null) {
-            return;
-        }
-
-        Player owner;
-        try {
-            owner = Bukkit.getPlayer(UUID.fromString(ownerId));
-        } catch (IllegalArgumentException exception) {
-            return;
-        }
-
-        if (owner != null && owner.isOnline()) {
-            event.setCancelled(true);
-            returnCard(owner, dropped);
-        }
-    }
-
-    private void returnCard(Player owner, Item dropped) {
-        ItemStack card = dropped.getItemStack().clone();
-        dropped.remove();
-
         if (hasCard(owner.getInventory(), owner.getUniqueId().toString())) {
             return;
         }
 
-        giveOrDrop(owner, card);
+        if (owner.getInventory().firstEmpty() >= 0) {
+            owner.getInventory().addItem(card);
+        } else {
+            owner.getWorld().dropItemNaturally(owner.getLocation(), card);
+        }
     }
 
     private boolean hasCard(PlayerInventory inventory, String ownerId) {
@@ -726,18 +387,19 @@ public class GuardPlugin extends JavaPlugin implements Listener {
                 return plain.substring(CARD_MARKER.length());
             }
         }
+
         return null;
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onGuardBan(PlayerCommandPreprocessEvent event) {
         Player player = event.getPlayer();
+
         if (!isGuard(player)) {
             return;
         }
 
-        String message = event.getMessage().trim();
-        String[] parts = message.split("\\s+");
+        String[] parts = event.getMessage().trim().split("\\s+");
 
         if (parts.length == 0 || !parts[0].equalsIgnoreCase("/ban")) {
             return;
@@ -750,36 +412,57 @@ public class GuardPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        runConsoleTemplate("ban-command", parts[1], "");
-        player.sendMessage(color("&aИгрок &f" + parts[1] + "&a забанен с установленной причиной."));
+        runTemplate("ban-command", parts[1], "");
+        player.sendMessage(color("&aБан-команда выполнена для &f" + parts[1]));
     }
 
-    private OfflinePlayer findKnownPlayer(String name) {
+    private OfflinePlayer findPlayer(String name) {
         Player online = Bukkit.getPlayerExact(name);
         if (online != null) {
             return online;
         }
 
-        for (OfflinePlayer offline : Bukkit.getOfflinePlayers()) {
-            if (offline.getName() != null && offline.getName().equalsIgnoreCase(name)) {
-                return offline;
+        for (OfflinePlayer player : Bukkit.getOfflinePlayers()) {
+            if (player.getName() != null
+                    && player.getName().equalsIgnoreCase(name)) {
+                return player;
             }
         }
+
         return null;
     }
 
     private boolean validName(String name) {
-        return name != null && VALID_NAME.matcher(name).matches();
+        return name != null && NAME_PATTERN.matcher(name).matches();
     }
 
-    private String join(String[] parts, int start) {
+    private boolean validPrefix(String prefix) {
+        if (prefix == null || prefix.length() > 32 || prefix.contains(" ")) {
+            return false;
+        }
+
+        for (char c : prefix.toCharArray()) {
+            if (!(Character.isLetterOrDigit(c)
+                    || c == '_' || c == '[' || c == ']'
+                    || c == '&' || c == '§' || c == '#'
+                    || c == '-')) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private String join(String[] args, int start) {
         StringBuilder result = new StringBuilder();
-        for (int i = start; i < parts.length; i++) {
+
+        for (int i = start; i < args.length; i++) {
             if (i > start) {
                 result.append(' ');
             }
-            result.append(parts[i]);
+            result.append(args[i]);
         }
+
         return result.toString();
     }
 
